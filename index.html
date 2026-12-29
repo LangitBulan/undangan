@@ -77,6 +77,52 @@
     .font-editorial { font-family: 'Playfair Display', serif; }
     .font-classic { font-family: 'Cormorant Garamond', serif; }
 
+    /* ===== TOMBOL PAUSE MUSIK (HANYA MUNCUL DI DALAM SURAT) ===== */
+    .music-btn {
+      position: fixed;
+      top: 16px;
+      right: max(16px, calc(50% - 224px));
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: rgba(250, 243, 230, 0.92);
+      border: 1.5px solid var(--gold);
+      color: var(--terracotta);
+      box-shadow: 0 6px 16px rgba(60, 47, 38, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 900;
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.8);
+      transition: opacity 0.5s ease 0.35s, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1), background 0.2s ease;
+      backdrop-filter: blur(4px);
+    }
+
+    body.entered .music-btn.ready {
+      opacity: 1;
+      pointer-events: auto;
+      transform: scale(1);
+    }
+
+    .music-btn:active {
+      transform: scale(0.92);
+    }
+
+    .music-btn svg {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+    }
+
+    .music-btn.paused {
+      opacity: 0.72;
+      color: var(--text-muted);
+      border-color: var(--gold-soft);
+    }
+
     /* ===== TEKSTUR KERTAS ASLI (PAPER GRAIN + DAMASK) ===== */
     .bg-texture-layer {
       position: absolute;
@@ -1063,6 +1109,22 @@
 </head>
 <body class="locked">
 
+  <!-- AUDIO LATAR (NYALA SAAT SEGEL PECAH, FADE IN/OUT LEMBUT) -->
+  <audio id="bg-music" loop preload="auto">
+    <source src="musik.mp3" type="audio/mpeg" />
+  </audio>
+
+  <!-- TOMBOL PAUSE MUSIK (MUNCUL DI DALAM SURAT) -->
+  <button id="music-btn" class="music-btn" onclick="toggleMusik()" aria-label="Jeda atau Putar Musik">
+    <svg id="icon-pause" viewBox="0 0 24 24">
+      <rect x="6" y="4" width="4" height="16" rx="1.2"/>
+      <rect x="14" y="4" width="4" height="16" rx="1.2"/>
+    </svg>
+    <svg id="icon-play" viewBox="0 0 24 24" style="display:none; margin-left:2px;">
+      <polygon points="6,4 20,12 6,20"/>
+    </svg>
+  </button>
+
   <!-- DEFINISI TEKSTUR KERTAS & ORNAMEN BUNGA -->
   <svg style="position:absolute; width:0; height:0; overflow:hidden;" aria-hidden="true">
     <defs>
@@ -1586,6 +1648,127 @@
       document.getElementById("rsvp-nama").value = namaTamu;
     }
 
+    /* ===== KONTROL MUSIK LATAR (FADE IN, FADE OUT, & SMOOTH LOOP) ===== */
+    const bgMusic = document.getElementById("bg-music");
+    const musicBtn = document.getElementById("music-btn");
+    const iconPause = document.getElementById("icon-pause");
+    const iconPlay = document.getElementById("icon-play");
+
+    const TARGET_VOL = 0.8;
+    let musicStarted = false;
+    let userPaused = false;
+    let pausedByVisibility = false;
+    let fadeTimer = null;
+    let loopEndingTriggered = false;
+    let prevAudioTime = 0;
+
+    function updateMusicIcon(isPlaying) {
+      iconPause.style.display = isPlaying ? "block" : "none";
+      iconPlay.style.display = isPlaying ? "none" : "block";
+      musicBtn.classList.toggle("paused", !isPlaying);
+    }
+
+    function fadeVolumeTo(target, durationMs, onComplete) {
+      if (fadeTimer) {
+        clearInterval(fadeTimer);
+        fadeTimer = null;
+      }
+      const startVol = bgMusic.volume;
+      const diff = target - startVol;
+      if (Math.abs(diff) < 0.01 || durationMs <= 0) {
+        bgMusic.volume = Math.max(0, Math.min(1, target));
+        if (onComplete) onComplete();
+        return;
+      }
+      const stepTime = 45;
+      const steps = Math.max(1, Math.round(durationMs / stepTime));
+      let currentStep = 0;
+
+      fadeTimer = setInterval(() => {
+        currentStep++;
+        const progress = currentStep / steps;
+        const nextVol = startVol + diff * progress;
+        bgMusic.volume = Math.max(0, Math.min(1, nextVol));
+        if (currentStep >= steps) {
+          clearInterval(fadeTimer);
+          fadeTimer = null;
+          bgMusic.volume = Math.max(0, Math.min(1, target));
+          if (onComplete) onComplete();
+        }
+      }, stepTime);
+    }
+
+    function mulaiMusik() {
+      if (musicStarted) return;
+      bgMusic.volume = 0;
+      const playPromise = bgMusic.play();
+      if (playPromise !== undefined) {
+        playPromise.then(() => {
+          musicStarted = true;
+          musicBtn.classList.add("ready");
+          updateMusicIcon(true);
+          fadeVolumeTo(TARGET_VOL, 2400);
+        }).catch(() => {});
+      }
+    }
+
+    function toggleMusik() {
+      if (!musicStarted) return;
+      if (!userPaused && !bgMusic.paused) {
+        userPaused = true;
+        updateMusicIcon(false);
+        fadeVolumeTo(0, 850, () => {
+          if (userPaused) bgMusic.pause();
+        });
+      } else {
+        userPaused = false;
+        updateMusicIcon(true);
+        bgMusic.volume = 0;
+        loopEndingTriggered = bgMusic.duration > 8 && (bgMusic.duration - bgMusic.currentTime) <= 2.6;
+        bgMusic.play().then(() => {
+          if (!loopEndingTriggered) fadeVolumeTo(TARGET_VOL, 1600);
+        }).catch(() => {});
+      }
+    }
+
+    bgMusic.addEventListener("timeupdate", () => {
+      if (!musicStarted || userPaused || bgMusic.paused) return;
+      if (!bgMusic.duration || isNaN(bgMusic.duration)) return;
+
+      if (bgMusic.currentTime < prevAudioTime && prevAudioTime > 3) {
+        loopEndingTriggered = false;
+        bgMusic.volume = 0;
+        fadeVolumeTo(TARGET_VOL, 2200);
+      }
+      prevAudioTime = bgMusic.currentTime;
+
+      if (bgMusic.duration > 8) {
+        const remaining = bgMusic.duration - bgMusic.currentTime;
+        if (remaining <= 2.6 && remaining > 0.1 && !loopEndingTriggered) {
+          loopEndingTriggered = true;
+          fadeVolumeTo(0, Math.max(400, (remaining - 0.1) * 1000));
+        }
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!musicStarted || userPaused) return;
+      if (document.hidden) {
+        if (!bgMusic.paused) {
+          pausedByVisibility = true;
+          fadeVolumeTo(0, 450, () => {
+            if (pausedByVisibility) bgMusic.pause();
+          });
+        }
+      } else if (pausedByVisibility) {
+        pausedByVisibility = false;
+        bgMusic.volume = 0;
+        bgMusic.play().then(() => {
+          fadeVolumeTo(TARGET_VOL, 1500);
+        }).catch(() => {});
+      }
+    });
+
     const cover = document.getElementById("cover");
     const stage = document.getElementById("envelope-stage");
     const letter = document.getElementById("envelope-letter");
@@ -1599,6 +1782,7 @@
     function pecahkanSegel() {
       if (segelPecah) return;
       segelPecah = true;
+      mulaiMusik();
       cover.classList.add("seal-broken");
       setTimeout(() => {
         cover.classList.add("flap-open");
